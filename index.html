@@ -554,7 +554,8 @@ const local = {
   start({ p_id, p_name, p_run }) {
     const d = this.db(); let r = d.runs.find(r => r.id === p_run && r.ch === p_id && r.status === 'run' && keyOf(r.name) === keyOf(p_name));
     if (!r) { r = { id: uid(), ch: p_id, name: p_name, counted: !d.runs.some(r => r.ch === p_id && r.counted && keyOf(r.name) === keyOf(p_name)), status: 'run', t0: Date.now() }; d.runs.push(r); store.set('db', d); }
-    return { run: r.id, counted: r.counted, elapsed: (Date.now() - r.t0) / 1000 };
+    const c = d.ch.find(c => c.id === p_id);
+    return { run: r.id, counted: r.counted, elapsed: (Date.now() - r.t0) / 1000, free: r.counted && c.kind === 'daily' && c.day === today() ? { easy: 1, medium: 2, hard: 3, plus: 4 }[c.level] : null, purse: 0 };
   },
   finish(a) {
     const d = this.db(), r = d.runs.find(r => r.id === a.p_run), c = d.ch.find(c => c.id === r.ch), tips = a.p_hints || 0, over = Math.max(0, a.p_clicks - tips - (c.par || 4) - (c.level === 'plus' ? 5 : 2));
@@ -1011,11 +1012,11 @@ async function launch(together) {
     const path = same ? mine.path : [src ? src.title : c.source], first = await article(path[path.length - 1]);
     if (!first) throw new Error('ערך המוצא לא זמין כרגע במכלול.');
     if (!same) path[0] = first.title;
-    run = { c, id: r.run, counted: r.counted, t0: Date.now() - r.elapsed * 1000, hints: same ? mine.hints || 0 : 0, hintAt: same ? mine.hintAt || [] : [], tip: same ? mine.tip : null, plan: same ? mine.plan : null, via: (c.via || []).map(x => info.get(x) ? info.get(x).title : x), target: dst ? dst.title : c.target, path };
+    run = { c, id: r.run, counted: r.counted, t0: Date.now() - r.elapsed * 1000, hints: same ? mine.hints || 0 : 0, hintAt: same ? mine.hintAt || [] : [], free: r.free == null ? null : r.free, purse: r.purse || 0, tip: same ? mine.tip : null, plan: same ? mine.plan : null, via: (c.via || []).map(x => info.get(x) ? info.get(x).title : x), target: dst ? dst.title : c.target, path };
     if (lobby) { lobby.leave(); lobby = null; }
     run.live = joinLive(c.id, rivals); run.live.set({ c: clicks() });
     showArticle(first); save(); $('#backB').disabled = path.length < 2;
-    showGoal(); $('#hintB').disabled = false; $('#hintB').textContent = 'רמז'; count();
+    showGoal(); $('#hintB').disabled = false; hintText(); count();
     document.body.classList.add('game'); clearInterval(ticker); ticker = setInterval(() => { $('#clock').textContent = time(elapsed()); }, 250);
     if (same && clicks()) toast('ממשיכים מאיפה שעצרת.');
     setTimeout(() => space.live(false), 1100);
@@ -1031,10 +1032,14 @@ function rivals(crew) {
 }
 
 /* רמז: הצעד הבא מהערך שפתוח עכשיו. הדרך מחושבת מחדש בכל פעם שהמשתתף סוטה ממנה */
+/* ביומי יש מספר קבוע של רמזים לכל רמה, ואחריהם רמזים מהקופה. free ריק: אין הגבלה */
+const hintsLeft = g => g.free == null ? { free: Infinity, purse: 0 } : { free: Math.max(0, g.free - g.hints), purse: Math.max(0, g.purse - Math.max(0, g.hints - g.free)) };
+function hintText() { const g = run, b = $('#hintB'); if (!g) return; const l = hintsLeft(g); b.textContent = l.free === Infinity ? 'רמז' : l.free ? 'רמז (' + l.free + ')' : l.purse ? 'רמז מהקופה (' + l.purse + ')' : 'אין רמזים'; }
 async function hint() {
   const g = run; if (!g || g.over || g.busy) return;
   const here = g.path[g.path.length - 1], b = $('#hintB'); let to = g.plan ? g.plan[g.plan.length - 1] : g.target;
   if (g.tip && g.tip.here === here) { showTip(g.tip); return; } /* אותו רמז שוב, בלי לחייב */
+  const l = hintsLeft(g); if (!l.free && !l.purse) { toast('נגמרו הרמזים באתגר הזה. כל יום שמסיימים בו אתגר יומי מוסיף רמז לקופה.'); return; }
   g.busy = true; b.disabled = true; b.textContent = 'מחשב דרך'; document.body.classList.add('moving');
   try {
     const at = (g.plan || []).indexOf(here), plan = at > -1 && at < g.plan.length - 1 ? g.plan.slice(at) : await routeFrom(here, to = await nextStop(g, here));
@@ -1043,7 +1048,7 @@ async function hint() {
     const said = (await explain(plan.slice(0, 2)))[0]; if (run !== g || g.over) return;
     g.plan = plan; g.tip = { here, to, next: plan[1], left: plan.length - 2, said }; g.hints++; g.hintAt.push(g.path.length - 1); count(true); g.live.set({ c: clicks() }); save(); showTip(g.tip);
   } catch (e) { toast(e.message + ' לא נספר קליק.'); }
-  finally { g.busy = false; b.disabled = false; b.textContent = 'רמז'; document.body.classList.remove('moving'); }
+  finally { g.busy = false; b.disabled = false; hintText(); document.body.classList.remove('moving'); }
 }
 function showTip(t) {
   sheet('#sheet', '<h2>הצעד הבא</h2><p>בערך "' + esc(t.here) + '" יש קישור אל <b>' + esc(t.next) + '</b>' + (t.left ? '. משם ' + (t.left === 1 ? 'נשאר עוד צעד אחד' : 'נשארים עוד ' + t.left + ' צעדים') + (run.via.includes(t.to) ? ' לתחנה ' + esc(t.to) + '.' : ' ליעד.') : run.via.includes(t.to) ? ', וזו אחת התחנות!' : ', וזה היעד!') + '</p>' +
@@ -1078,7 +1083,7 @@ async function finish(status, via, auto) {
   const draw = (r, err) => {
     const say = err ? 'התוצאה לא נשמרה: ' + err : !r ? 'שומר את התוצאה.' : !r.counted ? (done ? 'ריצה חוזרת. אצל האחרים מופיע הניסיון הראשון שלך.' : 'אפשר לנסות שוב מתי שרוצים.') : !done ? 'האתגר נסגר. אפשר לנסות שוב, בלי ניקוד.' : company(r.routes || [], g.path);
     E.innerHTML = '<div><h2>' + esc(g.c.target) + '</h2>' + (done ? '<div class="stats num"><div><b>' + n + '</b>' + (n === 1 ? 'קליק' : 'קליקים') + '</div><div><b>' + time(sec) + '</b>זמן</div>' + (r && r.points ? '<div><b>' + r.points + '</b>נקודות</div>' : '') + (g.hints ? '<div><b>' + g.hints + '</b>' + (g.hints === 1 ? 'רמז' : 'רמזים') + '</div>' : '') + '</div>' : '') +
-      '<p class="say" role="status">' + esc(say) + '</p><div class="row">' + (err ? '<button class="pill" data-act="resend">לשמור שוב</button>' : '<button class="pill" data-act="again">' + (g.c.kind === 'daily' && nextDaily() ? 'לאתגר היומי ה' + LEVELS[nextDaily()] : 'מסלול חדש') + '</button>') + (done ? '<button class="lnk" data-act="result">שיתוף התוצאה</button>' : '<button class="lnk" data-act="share">לאתגר חבר</button>') + '<button class="lnk" data-act="back">למסך הפתיחה</button></div></div><div>' +
+      '<p class="say" role="status">' + esc(say) + (done && r && r.earned ? '<br><b>הרווחת רמז לקופה' + (r.purse > 1 ? ', ויש בה עכשיו ' + r.purse : '') + '.</b> אתגר חדש מחר.' : '') + '</p><div class="row">' + (err ? '<button class="pill" data-act="resend">לשמור שוב</button>' : '<button class="pill" data-act="again">' + (g.c.kind === 'daily' && nextDaily() ? 'לאתגר היומי ה' + LEVELS[nextDaily()] : 'מסלול חדש') + '</button>') + (done ? '<button class="lnk" data-act="result">שיתוף התוצאה</button>' : '<button class="lnk" data-act="share">לאתגר חבר</button>') + '<button class="lnk" data-act="back">למסך הפתיחה</button></div></div><div>' +
       (done && r ? '<h3>' + ((r.routes || []).some(x => !x.me) ? 'כך הגיעו כולם' : 'כך הגעת') + '</h3>' + routesHtml(r.routes || [], g.path, { points: r.points, hints: g.hints, hint_at: g.hintAt }) : g.path.length > 1 ? '<h3>הדרך שלך</h3>' + way(g.path, i => g.hintAt.includes(i) ? 'רמז' : '') : '') + (r && r.solution && r.solution.length > 1 ? '<details class="peek"' + (done ? '' : ' open') + '><summary>להציץ בדרך אפשרית אחת</summary><div id="cpu">' + way(r.solution) + '</div></details>' : '') + '</div>';
   };
   g.send = async () => { draw(null); try { const r = await rpc('finish', { p_run: g.id, p_status: status, p_clicks: Math.max(1, n), p_seconds: sec, p_via: via || '', p_auto: !!auto, p_hints: g.hints, p_path: g.path, p_hint_at: g.hintAt }); store.set('run', {}); if (run === g) draw(r); if (r.solution && r.solution.length > 1) explain(r.solution).then(x => { const box = $('#cpu'); if (box && run === g) box.innerHTML = steps(r.solution, x); }, () => {}); } catch (e) { if (run === g) draw(null, e.message); } };
